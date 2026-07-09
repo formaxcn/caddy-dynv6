@@ -1,0 +1,96 @@
+name: Build Native Multi-Arch Docker Image
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # 1st of every month at 00:00 UTC
+    - cron: '0 0 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            platform_id: linux-amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            platform_id: linux-arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+
+    outputs:
+      base_tag: ${{ steps.vars.outputs.base_tag }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set docker tag
+        id: vars
+        run: |
+          echo "base_tag=sha-${GITHUB_SHA}" >> $GITHUB_OUTPUT
+
+      - name: Build and push Docker image
+        run: |
+          FULL_TAG=${{ steps.vars.outputs.base_tag }}-${{ matrix.platform_id }}
+          docker build --platform ${{ matrix.platform }} \
+            --build-arg GITHUB_SHA=${GITHUB_SHA} \
+            -t $REGISTRY/$IMAGE_NAME:${FULL_TAG} .
+          docker push $REGISTRY/$IMAGE_NAME:${FULL_TAG}
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create and push multi-arch manifest
+        run: |
+          BASE_TAG="sha-${GITHUB_SHA}"
+
+          # Determine target tag
+          if [ "${GITHUB_REF_NAME}" = "main" ]; then
+            TARGET_TAG="latest"
+          else
+            TARGET_TAG=$(date +%Y%m%d-%H%M%S)
+          fi
+
+          docker manifest create $REGISTRY/$IMAGE_NAME:${TARGET_TAG} \
+            $REGISTRY/$IMAGE_NAME:${BASE_TAG}-linux-amd64 \
+            $REGISTRY/$IMAGE_NAME:${BASE_TAG}-linux-arm64
+
+          docker manifest annotate \
+            $REGISTRY/$IMAGE_NAME:${TARGET_TAG} \
+            $REGISTRY/$IMAGE_NAME:${BASE_TAG}-linux-amd64 \
+            --os linux --arch amd64
+
+          docker manifest annotate \
+            $REGISTRY/$IMAGE_NAME:${TARGET_TAG} \
+            $REGISTRY/$IMAGE_NAME:${BASE_TAG}-linux-arm64 \
+            --os linux --arch arm64
+
+          docker manifest push $REGISTRY/$IMAGE_NAME:${TARGET_TAG}

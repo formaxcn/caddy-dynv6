@@ -1,0 +1,36 @@
+# Caddy reverse proxy config - dynv6
+# Configure via environment variables
+
+# Reject non-domain access (direct IP access returns 403)
+:{$PORT} {
+	respond "Forbidden" 403
+}
+
+{$DOMAIN}:{$PORT} {
+	tls {
+		dns rfc2136 {
+			key {$TSIG_KEY_NAME} {$TSIG_KEY}
+			server ns1.dynv6.com
+		}
+	}
+
+	# Security headers
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# UA blocklist
+	@badUA header User-Agent *bot* *crawler* *scanner* *spider* *python* *Go-http-client* *semrush* *ahrefs* *masscan* *nmap*
+	respond @badUA "Forbidden" 403
+
+	# Request body size limit
+	request_body {
+		max_size {$MAX_BODY_SIZE}
+	}
+
+	reverse_proxy {$UPSTREAM}
+}
